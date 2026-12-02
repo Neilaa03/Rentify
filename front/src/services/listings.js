@@ -28,6 +28,8 @@ export const toUiListing = (item) => {
     title: item.title || 'Vehicule',
     city: item.city || '',
     country: item.country || '',
+    latitude: item.latitude ?? null,
+    longitude: item.longitude ?? null,
     image: pickListingImage(item),
     images: carImages,
     car: item.car || null,
@@ -50,7 +52,17 @@ export const toUiListing = (item) => {
   };
 };
 
-export const getListings = async () => {
+const appendQueryParams = (basePath, params = {}) => {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') return;
+    query.append(key, String(value));
+  });
+  const suffix = query.toString();
+  return suffix ? `${basePath}?${suffix}` : basePath;
+};
+
+export const getListings = async (filters = {}) => {
   try {
     console.log(' Fetching listings from API...');
     const pageSize = 100;
@@ -59,7 +71,12 @@ export const getListings = async () => {
     const rawListings = [];
 
     do {
-      const data = await fetchJson(`/api/listings?limit=${pageSize}&sort_order=asc&page=${page}`);
+      const data = await fetchJson(appendQueryParams('/api/listings', {
+        ...filters,
+        limit: pageSize,
+        sort_order: filters.sort_order || 'asc',
+        page,
+      }));
 
       if (!data.items) {
         console.warn('No items returned from API. Response:', data);

@@ -745,6 +745,12 @@
     "homescreen": {
       "tousLesVehicules": "Tous les véhicules",
       "rechercherUneVoitureOuUneVille": "Rechercher une voiture ou une ville",
+      "search": "Recherche",
+      "map": "Carte",
+      "moveTheMapOrTapAPlace": "Déplacez la carte ou touchez un endroit pour rechercher cette zone.",
+      "recenter": "Recentrer",
+      "searchingThisArea": "Recherche de cette zone...",
+      "vehiclesFound": "véhicules trouvés",
       "filtrer": "Filtrer:",
       "trier": "Trier:",
       "chargementDesVehicules": "Chargement des vehicules...",

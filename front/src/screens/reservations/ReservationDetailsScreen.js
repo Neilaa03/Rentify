@@ -61,12 +61,6 @@ const ReservationDetailsScreen = ({ navigation, route }) => {const { t } = useTr
   const [paymentStatus, setPaymentStatus] = useState(null); // null | 'pending' | 'completed' | 'failed' | 'pending_cash'
   const [paymentInfo, setPaymentInfo] = useState(null); // stores payment response data
   const [reservationState, setReservationState] = useState(reservationFromParams || null);
-  const [ownerConnectStatus, setOwnerConnectStatus] = useState(null);
-  const [justCompletedCardPayment, setJustCompletedCardPayment] = useState(false);
-  const [reviewLoading, setReviewLoading] = useState(false);
-  const [reviewSubmitting, setReviewSubmitting] = useState(false);
-  const [reviews, setReviews] = useState([]);
-  const [reviewModalOpen, setReviewModalOpen] = useState(false);
 
   const reservation = reservationState || reservationFromParams;
 
@@ -431,8 +425,6 @@ const ReservationDetailsScreen = ({ navigation, route }) => {const { t } = useTr
         setPaymentInfo(payment);
         if (payment?.status === 'completed' || payment?.status === 'failed' || payment?.status === 'pending_cash' || payment?.status === 'pending') {
           setPaymentStatus(payment.status);
-        } else if (payment?.status === 'held_in_escrow' || payment?.status === 'released' || payment?.status === 'disputed') {
-          setPaymentStatus(payment.status);
         } else {
           setPaymentStatus(null);
         }
@@ -581,7 +573,10 @@ const ReservationDetailsScreen = ({ navigation, route }) => {const { t } = useTr
 
       console.log('Polling payment:', payment);
 
-      if (payment?.status === 'held_in_escrow' || payment?.status === 'released') {
+      if (
+        payment?.status === 'completed' ||
+        payment?.status === 'paid'
+      ) {
         return {
           success: true
         };
@@ -659,6 +654,8 @@ const ReservationDetailsScreen = ({ navigation, route }) => {const { t } = useTr
       setPaymentStatus('processing');
 
       const paymentResult = await waitForPaymentConfirmation(token);
+      const goBackToPrevious = () => navigation.navigate('ReservationsTab', { screen: 'ReservationDetails', params: { reservationId: reservation.id } });
+
       if (paymentResult.success) {
         setPaymentStatus('held_in_escrow');
         setJustCompletedCardPayment(true);

@@ -9,6 +9,7 @@ import NotificationIconButton from '../../components/notifications/NotificationI
 import AssistantWidget from '../../components/assistant/AssistantWidget';
 import CustomCalendar from '../../components/reservation/CustomCalendar';
 import { getListings } from '../../services/listings';
+import LocationMap from '../../components/map/LocationMap';
 import { useFavorites } from '../../contexts/FavoritesContext';
 import storage from '../../utils/storage';
 import { parseLocalDate, formatLocalYmd } from '../../utils/reservationUtils';
@@ -83,12 +84,62 @@ const sortListingsForDisplay = (items) => [...items].sort((a, b) => {
     return (b.rating || 0) - (a.rating || 0);
 });
 
+const DEFAULT_MAP_REGION = {
+    latitude: 48.8566,
+    longitude: 2.3522,
+    latitudeDelta: 0.2,
+    longitudeDelta: 0.2,
+};
+
+const regionToBounds = (region) => {
+    if (!region) return null;
+    const latitudeDelta = Number(region.latitudeDelta || 0.2);
+    const longitudeDelta = Number(region.longitudeDelta || 0.2);
+    const latitude = Number(region.latitude || DEFAULT_MAP_REGION.latitude);
+    const longitude = Number(region.longitude || DEFAULT_MAP_REGION.longitude);
+
+    return {
+        north: latitude + (latitudeDelta / 2),
+        south: latitude - (latitudeDelta / 2),
+        east: longitude + (longitudeDelta / 2),
+        west: longitude - (longitudeDelta / 2),
+    };
+};
+
+const boundsToRegion = (bounds) => {
+    if (
+        bounds?.north === undefined ||
+        bounds?.south === undefined ||
+        bounds?.east === undefined ||
+        bounds?.west === undefined
+    ) {
+        return DEFAULT_MAP_REGION;
+    }
+
+    const latitude = (Number(bounds.north) + Number(bounds.south)) / 2;
+    const longitude = (Number(bounds.east) + Number(bounds.west)) / 2;
+    const latitudeDelta = Math.max(0.05, Number(bounds.north) - Number(bounds.south));
+    const longitudeDelta = Math.max(0.05, Number(bounds.east) - Number(bounds.west));
+
+    return {
+        latitude,
+        longitude,
+        latitudeDelta,
+        longitudeDelta,
+    };
+};
+
+const regionToZoom = (region) => {
+    const longitudeDelta = Math.max(Number(region?.longitudeDelta || 0.2), 0.01);
+    return Math.max(3, Math.min(19, Math.round(Math.log2(360 / longitudeDelta))));
+};
+
 const HomeScreen = ({ navigation, route }) => {
     const { t } = useTranslation();
     const { colors } = useTheme();
     const { isAuthenticated } = useAuth();
     const { authPromptVisible, closeAuthPrompt, confirmAuthPrompt, requireAuth: requireGuestAuth } = useGuestAuthPrompt(navigation);
-    const [activeTab, setActiveTab] = useState('home');
+    const [activeTab, setActiveTab] = useState('search');
     const [searchValue, setSearchValue] = useState('');
     const [activeFilter, setActiveFilter] = useState('all');
     const [activeSort, setActiveSort] = useState('popular');
@@ -120,6 +171,12 @@ const HomeScreen = ({ navigation, route }) => {
     const [startDate, setStartDate] = useState(null);
     const [endDate, setEndDate] = useState(null);
     const [showDatePicker, setShowDatePicker] = useState(false);
+    const [mapRegion, setMapRegion] = useState(DEFAULT_MAP_REGION);
+    const [mapZoom, setMapZoom] = useState(regionToZoom(DEFAULT_MAP_REGION));
+    const [selectedMapPoint, setSelectedMapPoint] = useState(null);
+    const [mapListings, setMapListings] = useState([]);
+    const [mapLoading, setMapLoading] = useState(false);
+    const [mapError, setMapError] = useState('');
 
     const loadListings = async () => {
         try {
@@ -134,9 +191,38 @@ const HomeScreen = ({ navigation, route }) => {
         }
     };
 
+    const loadMapListings = async (bounds) => {
+        if (!bounds) return;
+
+        try {
+            setMapLoading(true);
+            setMapError('');
+            const data = await getListings(bounds);
+            setMapListings(data);
+        } catch (err) {
+            setMapError(err.message || t('common.legacyHome.loadListingsError'));
+            setMapListings([]);
+        } finally {
+            setMapLoading(false);
+        }
+    };
+
     useEffect(() => {
         loadListings();
     }, []);
+
+    useEffect(() => {
+        if (activeTab !== 'map') return;
+
+        const bounds = regionToBounds(mapRegion);
+        if (!bounds) return;
+
+        const timeoutId = setTimeout(() => {
+            loadMapListings(bounds);
+        }, 350);
+
+        return () => clearTimeout(timeoutId);
+    }, [activeTab, mapRegion]);
 
     const hydratePhoneReminder = async () => {
             const cached = await storage.getItemAsync('userProfile');
@@ -245,12 +331,13 @@ const HomeScreen = ({ navigation, route }) => {
     }, [startDate, endDate]);
 
     const groupedListings = useMemo(() => {
-        const normalizedSearch = normalizeText(searchValue);
-        const normalizedPlace = normalizeText(placeValue);
+        const sourceListings = activeTab === 'map' ? mapListings : listings;
+        const normalizedSearch = activeTab === 'search' ? normalizeText(searchValue) : '';
+        const normalizedPlace = activeTab === 'search' ? normalizeText(placeValue) : '';
 
         const groupedByCar = new Map();
 
-        listings.forEach((listing) => {
+        sourceListings.forEach((listing) => {
             const groupKey = listing?.carId || listing?.id;
             if (!groupKey) return;
 
@@ -323,7 +410,10 @@ const HomeScreen = ({ navigation, route }) => {
                 if (activeSort === 'rating') return (bOffer.rating || 0) - (aOffer.rating || 0);
                 return (bOffer.rating || 0) - (aOffer.rating || 0);
             });
-    }, [listings, searchValue, placeValue, activeFilter, activeSort, startDate, endDate]);
+    }, [listings, mapListings, activeTab, searchValue, placeValue, activeFilter, activeSort, startDate, endDate]);
+
+    const currentListingsLoading = activeTab === 'map' ? mapLoading : isLoading;
+    const currentListingsError = activeTab === 'map' ? mapError : error;
 
     return (
         <View style={styles.container}>
@@ -358,107 +448,216 @@ const HomeScreen = ({ navigation, route }) => {
                         contentContainerStyle={styles.contentContainer}
                         showsVerticalScrollIndicator={false}
                     >
-                        <View style={[styles.filterPanel, { backgroundColor: colors.surfaceStrong, borderColor: colors.border }]}>
-                            <View style={styles.filterRow}>
-                                <View style={[styles.filterField, { backgroundColor: colors.surfaceStrong, borderColor: colors.border }]}>
-                                    <Ionicons name="location-outline" size={16} color={colors.textMuted} />
-                                    <TextInput
-                                        value={placeValue}
-                                        onChangeText={setPlaceValue}
-                                        placeholder={t('screens.client.homescreen.lieuVilleOuQuartier')}
-                                        placeholderTextColor={colors.textMuted}
-                                        style={[styles.filterInput, { color: colors.text }]}
-                                    />
-                                </View>
-                                <TouchableOpacity
-                                    style={[
-                                      styles.dateFilterButton,
-                                      { backgroundColor: colors.surfaceStrong, borderColor: colors.border },
-                                      showDatePicker && { borderColor: colors.primary, backgroundColor: colors.surface }
-                                    ]}
-                                    onPress={() => setShowDatePicker((prev) => !prev)}
-                                    activeOpacity={0.85}
-                                >
-                                    <Ionicons name="calendar-outline" size={16} color={colors.primary} />
-                                    <Text style={[styles.dateFilterButtonText, { color: colors.text }]}>
-                                        {startDate
-                                            ? endDate
-                                                ? `${formatDateLabel(startDate)} → ${formatDateLabel(endDate)}`
-                                                : `${formatDateLabel(startDate)} ...`
-                                            : t('screens.client.homescreen.dates')}
-                                    </Text>
-                                </TouchableOpacity>
-                            </View>
+                        <View style={[styles.modeTabs, { backgroundColor: colors.surfaceStrong, borderColor: colors.border }]}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.modeTab,
+                                    activeTab === 'search' && { backgroundColor: colors.surface, borderColor: colors.primary },
+                                ]}
+                                onPress={() => setActiveTab('search')}
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="search" size={16} color={activeTab === 'search' ? colors.primary : colors.textMuted} />
+                                <Text style={[styles.modeTabText, { color: activeTab === 'search' ? colors.text : colors.textMuted }]}>
+                                    {t('screens.client.homescreen.search')}
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.modeTab,
+                                    activeTab === 'map' && { backgroundColor: colors.surface, borderColor: colors.primary },
+                                ]}
+                                onPress={() => setActiveTab('map')}
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="map" size={16} color={activeTab === 'map' ? colors.primary : colors.textMuted} />
+                                <Text style={[styles.modeTabText, { color: activeTab === 'map' ? colors.text : colors.textMuted }]}>
+                                    {t('screens.client.homescreen.map')}
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
 
-                            {(placeValue || startDate || endDate) && (
-                                <View style={styles.activeFiltersRow}>
-                                    {placeValue ? (
-                                        <TouchableOpacity
-                                    style={[styles.activeFilterChip, { backgroundColor: colors.surface }]}
-                                            onPress={() => setPlaceValue('')}
-                                            activeOpacity={0.8}
-                                        >
-                                            <Text style={[styles.activeFilterChipText, { color: colors.text }]}>{placeValue}</Text>
-                                            <Ionicons name="close" size={12} color={colors.text} />
-                                        </TouchableOpacity>
-                                    ) : null}
-                                    {startDate ? (
-                                        <TouchableOpacity
-                                        style={[styles.activeFilterChip, { backgroundColor: colors.surface }]}
-                                            onPress={clearDateFilters}
-                                            activeOpacity={0.8}
-                                        >
-                                            <Text style={[styles.activeFilterChipText, { color: colors.text }]}>
-                                                {endDate ? `${formatDateLabel(startDate)} → ${formatDateLabel(endDate)}` : formatDateLabel(startDate)}
-                                            </Text>
-                                            <Ionicons name="close" size={12} color={colors.text} />
-                                        </TouchableOpacity>
-                                    ) : null}
+                        {activeTab === 'search' ? (
+                            <View style={[styles.filterPanel, { backgroundColor: colors.surfaceStrong, borderColor: colors.border }]}>
+                                <View style={styles.filterRow}>
+                                    <View style={[styles.filterField, { backgroundColor: colors.surfaceStrong, borderColor: colors.border }]}>
+                                        <Ionicons name="location-outline" size={16} color={colors.textMuted} />
+                                        <TextInput
+                                            value={placeValue}
+                                            onChangeText={setPlaceValue}
+                                            placeholder={t('screens.client.homescreen.lieuVilleOuQuartier')}
+                                            placeholderTextColor={colors.textMuted}
+                                            style={[styles.filterInput, { color: colors.text }]}
+                                        />
+                                    </View>
                                     <TouchableOpacity
-                                        style={styles.clearFiltersButton}
-                                        onPress={() => {
-                                            setPlaceValue('');
-                                            clearDateFilters();
-                                        }}
-                                        activeOpacity={0.8}
+                                        style={[
+                                            styles.dateFilterButton,
+                                            { backgroundColor: colors.surfaceStrong, borderColor: colors.border },
+                                            showDatePicker && { borderColor: colors.primary, backgroundColor: colors.surface },
+                                        ]}
+                                        onPress={() => setShowDatePicker((prev) => !prev)}
+                                        activeOpacity={0.85}
                                     >
-                                            <Text style={styles.clearFiltersButtonText}>{t('screens.client.homescreen.toutEffacer')}</Text>
+                                        <Ionicons name="calendar-outline" size={16} color={colors.primary} />
+                                        <Text style={[styles.dateFilterButtonText, { color: colors.text }]}>
+                                            {startDate
+                                                ? endDate
+                                                    ? `${formatDateLabel(startDate)} → ${formatDateLabel(endDate)}`
+                                                    : `${formatDateLabel(startDate)} ...`
+                                                : t('screens.client.homescreen.dates')}
+                                        </Text>
                                     </TouchableOpacity>
                                 </View>
-                            )}
 
-                            {showDatePicker && (
-                                <View style={styles.datePickerCard}>
-                                    <Text style={styles.datePickerTitle}>{t('screens.client.homescreen.choisisUnePeriode')}</Text>
-                                    <CustomCalendar
-                                        onDayPress={handleCalendarDayPress}
-                                        markedDates={markedDates}
-                                        minDate={null}
-                                        maxDate={null}
-                                        disabledDates={[]}
-                                    />
-                                    <View style={styles.datePickerActions}>
+                                {(placeValue || startDate || endDate) && (
+                                    <View style={styles.activeFiltersRow}>
+                                        {placeValue ? (
+                                            <TouchableOpacity
+                                                style={[styles.activeFilterChip, { backgroundColor: colors.surface }]}
+                                                onPress={() => setPlaceValue('')}
+                                                activeOpacity={0.8}
+                                            >
+                                                <Text style={[styles.activeFilterChipText, { color: colors.text }]}>{placeValue}</Text>
+                                                <Ionicons name="close" size={12} color={colors.text} />
+                                            </TouchableOpacity>
+                                        ) : null}
+                                        {startDate ? (
+                                            <TouchableOpacity
+                                                style={[styles.activeFilterChip, { backgroundColor: colors.surface }]}
+                                                onPress={clearDateFilters}
+                                                activeOpacity={0.8}
+                                            >
+                                                <Text style={[styles.activeFilterChipText, { color: colors.text }]}>
+                                                    {endDate ? `${formatDateLabel(startDate)} → ${formatDateLabel(endDate)}` : formatDateLabel(startDate)}
+                                                </Text>
+                                                <Ionicons name="close" size={12} color={colors.text} />
+                                            </TouchableOpacity>
+                                        ) : null}
                                         <TouchableOpacity
-                                            style={styles.datePickerActionGhost}
+                                            style={styles.clearFiltersButton}
                                             onPress={() => {
+                                                setPlaceValue('');
                                                 clearDateFilters();
-                                                setShowDatePicker(false);
                                             }}
-                                            activeOpacity={0.85}
+                                            activeOpacity={0.8}
                                         >
-                                            <Text style={styles.datePickerActionGhostText}>{t('screens.client.homescreen.reinitialiser')}</Text>
-                                        </TouchableOpacity>
-                                        <TouchableOpacity
-                                            style={styles.datePickerActionPrimary}
-                                            onPress={() => setShowDatePicker(false)}
-                                            activeOpacity={0.85}
-                                        >
-                                            <Text style={styles.datePickerActionPrimaryText}>{t('screens.client.homescreen.appliquer')}</Text>
+                                            <Text style={styles.clearFiltersButtonText}>{t('screens.client.homescreen.toutEffacer')}</Text>
                                         </TouchableOpacity>
                                     </View>
+                                )}
+
+                                {showDatePicker && (
+                                    <View style={styles.datePickerCard}>
+                                        <Text style={styles.datePickerTitle}>{t('screens.client.homescreen.choisisUnePeriode')}</Text>
+                                        <CustomCalendar
+                                            onDayPress={handleCalendarDayPress}
+                                            markedDates={markedDates}
+                                            minDate={null}
+                                            maxDate={null}
+                                            disabledDates={[]}
+                                        />
+                                        <View style={styles.datePickerActions}>
+                                            <TouchableOpacity
+                                                style={styles.datePickerActionGhost}
+                                                onPress={() => {
+                                                    clearDateFilters();
+                                                    setShowDatePicker(false);
+                                                }}
+                                                activeOpacity={0.85}
+                                            >
+                                                <Text style={styles.datePickerActionGhostText}>{t('screens.client.homescreen.reinitialiser')}</Text>
+                                            </TouchableOpacity>
+                                            <TouchableOpacity
+                                                style={styles.datePickerActionPrimary}
+                                                onPress={() => setShowDatePicker(false)}
+                                                activeOpacity={0.85}
+                                            >
+                                                <Text style={styles.datePickerActionPrimaryText}>{t('screens.client.homescreen.appliquer')}</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                    </View>
+                                )}
+                            </View>
+                        ) : (
+                            <View style={[styles.mapPanel, { backgroundColor: colors.surfaceStrong, borderColor: colors.border }]}>
+                                <View style={styles.mapPanelHeader}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.mapPanelTitle, { color: colors.text }]}>{t('screens.client.homescreen.map')}</Text>
+                                        <Text style={[styles.mapPanelSubtitle, { color: colors.textMuted }]}>
+                                            {t('screens.client.homescreen.moveTheMapOrTapAPlace')}
+                                        </Text>
+                                    </View>
+                                    <TouchableOpacity
+                                        style={[styles.mapResetButton, { borderColor: colors.border }]}
+                                        onPress={() => {
+                                            const nextRegion = DEFAULT_MAP_REGION;
+                                            setSelectedMapPoint(null);
+                                            setMapRegion(nextRegion);
+                                            setMapZoom(regionToZoom(nextRegion));
+                                        }}
+                                        activeOpacity={0.85}
+                                    >
+                                        <Text style={[styles.mapResetButtonText, { color: colors.text }]}>
+                                            {t('screens.client.homescreen.recenter')}
+                                        </Text>
+                                    </TouchableOpacity>
                                 </View>
-                            )}
-                        </View>
+
+                                <View style={styles.mapCanvas}>
+                                    <LocationMap
+                                        region={mapRegion}
+                                        center={[mapRegion.latitude, mapRegion.longitude]}
+                                        zoom={mapZoom}
+                                        listings={mapListings}
+                                        selectedPoint={selectedMapPoint}
+                                        onRegionChangeComplete={(nextRegion) => {
+                                            setMapRegion(nextRegion);
+                                            setMapZoom(regionToZoom(nextRegion));
+                                        }}
+                                        onBoundsChanged={({ center, zoom, bounds }) => {
+                                            if (center) {
+                                                setMapRegion((current) => ({
+                                                    ...current,
+                                                    latitude: center[0],
+                                                    longitude: center[1],
+                                                }));
+                                            }
+                                            if (zoom) setMapZoom(zoom);
+                                            if (bounds) {
+                                                setMapRegion((current) => ({
+                                                    ...current,
+                                                    latitudeDelta: Math.max(0.05, bounds.ne[0] - bounds.sw[0]),
+                                                    longitudeDelta: Math.max(0.05, bounds.ne[1] - bounds.sw[1]),
+                                                }));
+                                            }
+                                        }}
+                                        onPointChange={(coordinate) => {
+                                            if (!coordinate) return;
+                                            setSelectedMapPoint(coordinate);
+                                            setMapRegion((current) => ({
+                                                ...current,
+                                                latitude: coordinate.latitude,
+                                                longitude: coordinate.longitude,
+                                            }));
+                                        }}
+                                        onListingPress={(listing) => navigation.navigate('ListingDetails', {
+                                            listing,
+                                            groupedOffers: [listing],
+                                        })}
+                                    />
+                                </View>
+
+                                <View style={styles.mapFooter}>
+                                    <Text style={[styles.mapFooterText, { color: colors.textMuted }]}>
+                                        {mapLoading
+                                            ? t('screens.client.homescreen.searchingThisArea')
+                                            : `${mapListings.length} ${t('screens.client.homescreen.vehiclesFound')}`}
+                                    </Text>
+                                    {mapError ? <Text style={[styles.mapFooterError, { color: colors.warning || '#ffb86b' }]}>{mapError}</Text> : null}
+                                </View>
+                            </View>
+                        )}
 
                         {showPhoneReminder && (
                             <View style={styles.reminderCard}>
@@ -482,7 +681,6 @@ const HomeScreen = ({ navigation, route }) => {
                                 </TouchableOpacity>
                             </View>
                         )}
-
                         <View style={styles.actionsRow}>
                             <View style={styles.actionBlock}>
                                 <TouchableOpacity
@@ -571,21 +769,30 @@ const HomeScreen = ({ navigation, route }) => {
                             </View>
                         </View>
 
-                        {isLoading && (
+                        {currentListingsLoading && (
                             <View style={styles.emptyState}>
                                 <Text style={styles.emptyTitle}>{t('screens.client.homescreen.chargementDesVehicules')}</Text>
                             </View>
                         )}
-                        {!isLoading && error ? (
+                        {!currentListingsLoading && currentListingsError ? (
                             <View style={styles.emptyState}>
                                 <Text style={styles.emptyTitle}>{t('screens.client.homescreen.erreur')}</Text>
-                                <Text style={styles.emptySubtitle}>{error}</Text>
-                                <TouchableOpacity style={styles.retryButton} onPress={loadListings}>
+                                <Text style={styles.emptySubtitle}>{currentListingsError}</Text>
+                                <TouchableOpacity
+                                    style={styles.retryButton}
+                                    onPress={() => {
+                                        if (activeTab === 'map') {
+                                            loadMapListings(regionToBounds(mapRegion));
+                                            return;
+                                        }
+                                        loadListings();
+                                    }}
+                                >
                                     <Text style={styles.retryButtonText}>{t('screens.client.homescreen.reessayer')}</Text>
                                 </TouchableOpacity>
                             </View>
                         ) : null}
-                        {!isLoading && !error && groupedListings.map((listing) => (
+                        {!currentListingsLoading && !currentListingsError && groupedListings.map((listing) => (
                             <ListingCard
                                 key={listing.id}
                                 listing={listing}
@@ -600,7 +807,7 @@ const HomeScreen = ({ navigation, route }) => {
                                 })}
                             />
                         ))}
-                        {!isLoading && !error && groupedListings.length === 0 && (
+                        {!currentListingsLoading && !currentListingsError && groupedListings.length === 0 && (
                             <View style={styles.emptyState}>
                                 <Text style={styles.emptyTitle}>{t('screens.client.homescreen.aucunVehiculeTrouve')}</Text>
                                 <Text style={styles.emptySubtitle}>{t('screens.client.homescreen.essaieUneAutreRechercheOuUnAutre')}</Text>
@@ -674,6 +881,30 @@ const styles = StyleSheet.create({
     contentContainer: {
         paddingBottom: 90,
     },
+    modeTabs: {
+        marginBottom: 14,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(145, 152, 229, 0.18)',
+        padding: 6,
+        flexDirection: 'row',
+        gap: 8,
+    },
+    modeTab: {
+        flex: 1,
+        minHeight: 42,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: 'transparent',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexDirection: 'row',
+        gap: 8,
+    },
+    modeTabText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
     searchBar: {
         height: 50,
         borderRadius: 14,
@@ -698,6 +929,60 @@ const styles = StyleSheet.create({
         borderColor: 'rgba(145, 152, 229, 0.18)',
         backgroundColor: 'rgba(13, 16, 35, 0.68)',
         padding: 12,
+    },
+    mapPanel: {
+        marginBottom: 14,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(145, 152, 229, 0.18)',
+        backgroundColor: 'rgba(13, 16, 35, 0.68)',
+        padding: 12,
+    },
+    mapPanelHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        marginBottom: 12,
+    },
+    mapPanelTitle: {
+        fontSize: 14,
+        fontWeight: '800',
+        marginBottom: 3,
+    },
+    mapPanelSubtitle: {
+        fontSize: 12,
+        lineHeight: 17,
+    },
+    mapResetButton: {
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        backgroundColor: 'rgba(255,255,255,0.04)',
+    },
+    mapResetButtonText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    mapCanvas: {
+        height: 280,
+        borderRadius: 18,
+        overflow: 'hidden',
+        borderWidth: 1,
+        borderColor: 'rgba(145, 152, 229, 0.14)',
+    },
+    mapFooter: {
+        marginTop: 10,
+        gap: 4,
+    },
+    mapFooterText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    mapFooterError: {
+        fontSize: 12,
+        fontWeight: '600',
     },
     filterRow: {
         flexDirection: 'row',

@@ -18,12 +18,48 @@ const listingBaseSchema = z.object({
   isActive: z.coerce.boolean().optional(),
 });
 
-export const createListingSchema = listingBaseSchema;
+const latLngRefinement = (value) =>
+  (value.latitude === undefined && value.longitude === undefined) ||
+  (value.latitude !== undefined && value.longitude !== undefined);
+
+//export const createListingSchema = listingBaseSchema;
+export const createListingSchema = listingBaseSchema.refine(
+  latLngRefinement,
+  {
+    message: 'latitude and longitude must be provided together',
+    path: ['latitude'],
+  }
+);
+
+// export const updateListingSchema = listingBaseSchema
+//   .partial()
+//   .refine((value) => Object.keys(value).length > 0, {
+//     message: 'At least one field is required for update',
+//   });
+
 
 export const updateListingSchema = listingBaseSchema
   .partial()
-  .refine((value) => Object.keys(value).length > 0, {
-    message: 'At least one field is required for update',
+  .superRefine((value, ctx) => {
+    // must not be empty
+    if (Object.keys(value).length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'At least one field is required for update',
+      });
+    }
+
+    // lat/lng rule (only if one is provided)
+    if (
+      (value.latitude !== undefined && value.longitude === undefined) ||
+      (value.latitude === undefined && value.longitude !== undefined)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'latitude and longitude must be provided together',
+        path: ['latitude'],
+      });
+    }
   });
 
 export const idParamSchema = z.object({

@@ -737,6 +737,12 @@
     "homescreen": {
       "tousLesVehicules": "كل المركبات",
       "rechercherUneVoitureOuUneVille": "ابحث عن سيارة أو مدينة",
+      "search": "بحث",
+      "map": "الخريطة",
+      "moveTheMapOrTapAPlace": "حرّك الخريطة أو اضغط على مكان للبحث في هذه المنطقة.",
+      "recenter": "إعادة التمركز",
+      "searchingThisArea": "جارٍ البحث في هذه المنطقة...",
+      "vehiclesFound": "مركبة تم العثور عليها",
       "filtrer": "تصفية:",
       "trier": "ترتيب:",
       "chargementDesVehicules": "جار تحميل المركبات...",
